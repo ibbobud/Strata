@@ -1,0 +1,95 @@
+name: DeepSeek V4.1 PR 11875 Metal and SYCL compile
+
+on:
+  push:
+    branches: [t3/dsv41-metal-sycl-11875]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  metal-dsv41:
+    if: github.repository == 'ibbobud/Strata'
+    name: Metal strata_ds4 (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      METAL_CPP_URL: https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip
+      METAL_CPP_SHA256: 4df3c078b9aadcb516212e9cb03004cbc5ce9a3e9c068fa3144d021db585a3a4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0e5c3ff3f71a4d7037acae6bd9a321f871790729
+          persist-credentials: false
+      - name: Verify commit SHA
+        run: |
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "HEAD_SHA=$HEAD_SHA"
+          test "$HEAD_SHA" = "0e5c3ff3f71a4d7037acae6bd9a321f871790729"
+      - name: Tools
+        run: brew install ninja
+      - name: metal-cpp
+        run: |
+          curl -fsSL "$METAL_CPP_URL" -o metal-cpp.zip
+          echo "$METAL_CPP_SHA256  metal-cpp.zip" | shasum -a 256 -c -
+          unzip -q metal-cpp.zip -d _mcpp
+      - name: Configure Metal strata_ds4
+        run: |
+          cmake -S engine/metal -B build-metal -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DMETAL_CPP_DIR="$PWD/_mcpp/metal-cpp" \
+            -DSTRATA_BUILD_DS4_METAL=ON
+      - name: Build strata_ds4
+        run: cmake --build build-metal --target strata_ds4
+      - name: Host ds4_marks_test and cleanroom checks
+        run: |
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -I engine/src/dsv41 \
+            engine/tests/dsv41/ds4_marks_test.cpp -o build-metal/ds4_marks_test
+          ./build-metal/ds4_marks_test
+          python3 tools/check_no_ggml.py build-metal/strata_ds4
+          python3 tools/check_no_mmq.py build-metal/strata_ds4
+
+  sycl-dsv41:
+    if: github.repository == 'ibbobud/Strata'
+    name: SYCL strata-dsv41 (ubuntu-24.04 oneAPI 2026.1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: ubuntu:24.04
+    steps:
+      - name: Tools and oneAPI 2026.1
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates cmake ninja-build wget gpg python3 binutils
+          wget -qO- https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB | gpg --dearmor -o /usr/share/keyrings/oneapi-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/oneapi-archive-keyring.gpg] https://apt.repos.intel.com/oneapi all main" > /etc/apt/sources.list.d/oneAPI.list
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            intel-oneapi-compiler-dpcpp-cpp-2026.1=2026.1.1-325
+      - uses: actions/checkout@v4
+        with:
+          ref: 0e5c3ff3f71a4d7037acae6bd9a321f871790729
+          persist-credentials: false
+      - name: Verify commit SHA
+        run: |
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "HEAD_SHA=$HEAD_SHA"
+          test "$HEAD_SHA" = "0e5c3ff3f71a4d7037acae6bd9a321f871790729"
+      - name: Configure and build SYCL strata-dsv41
+        shell: bash
+        run: |
+          . /opt/intel/oneapi/setvars.sh --force >/dev/null
+          icpx --version | head -1
+          cmake -S engine/src/dsv41/sycl -B build-sycl -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
+            -DSTRATA_BUILD_TESTS=OFF -DSTRATA_SYCL_AOT=""
+          cmake --build build-sycl --target strata-dsv41 -j "$(nproc)"
+      - name: Host ds4_marks_test and cleanroom checks
+        shell: bash
+        run: |
+          . /opt/intel/oneapi/setvars.sh --force >/dev/null
+          icpx -std=c++20 -O2 -Wall -Wextra -Werror -I engine/src/dsv41 \
+            engine/tests/dsv41/ds4_marks_test.cpp -o build-sycl/ds4_marks_test
+          ./build-sycl/ds4_marks_test
+          python3 tools/check_no_ggml.py build-sycl/strata-dsv41
+          python3 tools/check_no_mmq.py build-sycl/strata-dsv41
