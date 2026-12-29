@@ -1,0 +1,126 @@
+name: DeepSeek V4.1 PR 11875 Windows CUDA 12.9 SM89
+on:
+  push:
+    branches: [t3/win-cuda-build-11875]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'ibbobud/Strata'
+    name: Windows CUDA 12.9 sm_89 (${{ matrix.label }} ${{ matrix.short }})
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: baseline
+            sha: 464a7bde8c67caf98a65a971fa8bc9856720941c
+            short: 464a7bde8
+            targets: ds4_q10_test strata-dsv41
+            has_marks_test: false
+          - label: candidate
+            sha: 82ae3603bebd3c203b7d22a4fb3ec9487d67604c
+            short: 82ae3603b
+            targets: ds4_q10_test ds4_marks_test strata-dsv41
+            has_marks_test: true
+    env:
+      CUDA_PATH: C:\runner-cuda
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            engine/src/dsv41
+            engine/src/platform
+            engine/src/quant
+            engine/include/strata
+            engine/tests/dsv41
+            engine/cmake
+            tools/packaging
+      - name: Verify source SHA and fetch CUDA 12.9.1 components
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -ne '${{ matrix.sha }}') { throw "Expected ${{ matrix.sha }}, got $head" }
+          $cuda = $env:CUDA_PATH
+          New-Item -ItemType Directory -Path $cuda | Out-Null
+          $archives = @{
+            'cuda_nvcc/windows-x86_64/cuda_nvcc-windows-x86_64-12.9.86-archive.zip' = '227b109663b5e57d2718bcabb24a4ba0d9d4e52d958e327dc476f7c28691be85'
+            'cuda_cccl/windows-x86_64/cuda_cccl-windows-x86_64-12.9.27-archive.zip' = '17aaa7c6b8f94a417d8f3261780b7e34b9cbdfab7513bce86768623b06aa28b5'
+            'cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip' = '179e9c43b0735ffe67207b3da556eb5a0c50f3047961882b7657d3b822d34ef8'
+            'libcublas/windows-x86_64/libcublas-windows-x86_64-12.9.1.4-archive.zip' = 'd534d98b0b453a98914dbf3adf47d7e84b55037abf02f87466439e1dcef581ed'
+          }
+          foreach ($entry in $archives.GetEnumerator()) {
+            $archive = "$env:RUNNER_TEMP\component.zip"
+            curl.exe -fsSL --retry 3 -o $archive "https://developer.download.nvidia.com/compute/cuda/redist/$($entry.Key)"
+            if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ne $entry.Value) { throw $entry.Key }
+            tar.exe -xf $archive -C $cuda --strip-components 1
+            if ($LASTEXITCODE) { throw 'CUDA extraction failed' }
+          }
+          "$cuda\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build strata-dsv41 (sm_89) and run host tests
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          nvcc --version || exit /b 1
+          cmake -G Ninja -S engine/src/dsv41 -B build -DSTRATA_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89-real -DSTRATA_BUILD_ID=${{ matrix.short }} -DCUDAToolkit_ROOT=C:/runner-cuda -DCMAKE_CUDA_COMPILER=C:/runner-cuda/bin/nvcc.exe || exit /b 1
+          cmake --build build --parallel 3 --target ${{ matrix.targets }} || exit /b 1
+          build\ds4_q10_test.exe || exit /b 1
+          if "${{ matrix.has_marks_test }}"=="true" (build\ds4_marks_test.exe || exit /b 1)
+          build\strata-dsv41.exe --version || exit /b 1
+      - name: Assemble and check portable test package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'pr11875-${{ matrix.label }}-${{ matrix.short }}'
+          New-Item -ItemType Directory "$stage/licenses" -Force | Out-Null
+          Copy-Item build/strata-dsv41.exe, LICENSE, tools/packaging/dsv41/NOTICE-dsv41.txt $stage
+          if ('${{ matrix.has_marks_test }}' -eq 'true') {
+            Copy-Item build/ds4_marks_test.exe $stage
+          }
+          foreach ($lib in 'cudart64_12.dll','cublas64_12.dll','cublasLt64_12.dll') {
+            Copy-Item "$env:CUDA_PATH\bin\$lib" $stage
+          }
+          $vc = Get-Item "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" | Sort-Object FullName | Select-Object -Last 1
+          if (!$vc) { throw 'VC runtime missing' }
+          Copy-Item "$($vc.FullName)\*.dll" $stage
+          foreach ($notice in 'microsoft-vc-runtime','nvidia-cuda-runtime','strata-static-components') {
+            Copy-Item "tools/packaging/notices/$notice.txt" "$stage/licenses"
+          }
+          python tools/packaging/binary_deps.py $stage
+          if ($LASTEXITCODE) { throw 'Incomplete dependency set' }
+          python tools/packaging/lib_notices.py check $stage
+          if ($LASTEXITCODE) { throw 'Missing notices' }
+          Push-Location $stage
+          $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
+          $ver = .\strata-dsv41.exe --version
+          Write-Host $ver
+          if ($LASTEXITCODE -or $ver -notmatch '${{ matrix.short }}') { throw "Unexpected version: $ver" }
+          if ('${{ matrix.has_marks_test }}' -eq 'true') {
+            .\ds4_marks_test.exe
+            if ($LASTEXITCODE) { throw 'ds4_marks_test failed' }
+          }
+          @"
+          Unofficial Windows x64 CUDA 12.9 sm_89 ${{ matrix.label }} test build for Niko1221/Strata PR #11875 (Issue #11810).
+          Source commit: ${{ matrix.sha }} (${{ matrix.short }})
+          Extract the complete archive into a separate directory. Do not overwrite your installed engine.
+          Unsigned CI build targeting Ada Lovelace (sm_89, RTX 4090). No GPU execution on CI.
+          "@ | Set-Content -Encoding ascii README.txt
+          @(Get-ChildItem -File -Recurse) | Sort-Object FullName | ForEach-Object {
+            $name = [IO.Path]::GetRelativePath($PWD.Path, $_.FullName).Replace('\','/')
+            "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $name"
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+          Pop-Location
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: strata-dsv41-pr11875-${{ matrix.label }}-${{ matrix.short }}-win64-cu129-sm89
+          path: pr11875-${{ matrix.label }}-${{ matrix.short }}/
+          retention-days: 14
+          if-no-files-found: error
