@@ -28,6 +28,7 @@ jobs:
           persist-credentials: false
       - name: Verify commit SHA
         run: |
+          git config --global --add safe.directory "$PWD"
           HEAD_SHA="$(git rev-parse HEAD)"
           echo "HEAD_SHA=$HEAD_SHA"
           test "$HEAD_SHA" = "0e5c3ff3f71a4d7037acae6bd9a321f871790729"
