@@ -1,0 +1,51 @@
+name: DeepSeek V4.1 PR 11875 SYCL compile
+
+on:
+  push:
+    branches: [t3/dsv41-sycl-11875]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sycl-dsv41:
+    if: github.repository == 'ibbobud/Strata'
+    name: SYCL strata-dsv41 (ubuntu-24.04 oneAPI 2025.3.2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: intel/oneapi-basekit:2025.3.2-0-devel-ubuntu24.04
+    steps:
+      - name: Tools
+        run: |
+          rm -f /etc/apt/sources.list.d/*oneAPI* /etc/apt/sources.list.d/*oneapi* /etc/apt/sources.list.d/*intel*
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates cmake ninja-build python3 binutils
+      - uses: actions/checkout@v4
+        with:
+          ref: 0e5c3ff3f71a4d7037acae6bd9a321f871790729
+          persist-credentials: false
+      - name: Verify commit SHA
+        run: |
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "HEAD_SHA=$HEAD_SHA"
+          test "$HEAD_SHA" = "0e5c3ff3f71a4d7037acae6bd9a321f871790729"
+      - name: Configure and build SYCL strata-dsv41
+        shell: bash
+        run: |
+          . /opt/intel/oneapi/setvars.sh --force >/dev/null
+          icpx --version | head -1
+          cmake -S engine/src/dsv41/sycl -B build-sycl -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
+            -DSTRATA_BUILD_TESTS=OFF -DSTRATA_SYCL_AOT=""
+          cmake --build build-sycl --target strata-dsv41 -j "$(nproc)"
+      - name: Host ds4_marks_test and cleanroom checks
+        shell: bash
+        run: |
+          . /opt/intel/oneapi/setvars.sh --force >/dev/null
+          icpx -std=c++20 -O2 -Wall -Wextra -Werror -I engine/src/dsv41 \
+            engine/tests/dsv41/ds4_marks_test.cpp -o build-sycl/ds4_marks_test
+          ./build-sycl/ds4_marks_test
+          python3 tools/check_no_ggml.py build-sycl/strata-dsv41
+          python3 tools/check_no_mmq.py build-sycl/strata-dsv41
