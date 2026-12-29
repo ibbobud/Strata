@@ -17,14 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: baseline
-            sha: 464a7bde8c67caf98a65a971fa8bc9856720941c
-            short: 464a7bde8
-            targets: ds4_q10_test strata-dsv41
-            has_marks_test: false
           - label: candidate
-            sha: 82ae3603bebd3c203b7d22a4fb3ec9487d67604c
-            short: 82ae3603b
+            sha: 0e5c3ff3f71a4d7037acae6bd9a321f871790729
+            short: 0e5c3ff3f
             targets: ds4_q10_test ds4_marks_test strata-dsv41
             has_marks_test: true
     env:
