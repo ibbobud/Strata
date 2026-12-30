@@ -18,8 +18,8 @@ jobs:
       matrix:
         include:
           - label: candidate
-            sha: 0e5c3ff3f71a4d7037acae6bd9a321f871790729
-            short: 0e5c3ff3f
+            sha: f869b9fd699035664dc2bdace6143da8d546d70b
+            short: f869b9fd6
             targets: ds4_q10_test ds4_marks_test strata-dsv41
             has_marks_test: true
     env:
